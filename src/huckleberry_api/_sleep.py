@@ -207,18 +207,17 @@ class SleepMixin(HuckleberryBase):
         client = await self._get_firestore_client()
         sleep_ref = client.collection("sleep").document(child_uid)
 
-        # Check current state
         doc = await sleep_ref.get(timeout=10.0)
-        if doc.exists:
-            sleep_data = FirebaseSleepDocumentData.model_validate(doc.to_dict() or {})
-            timer = sleep_data.timer
-            if timer:
-                _LOGGER.info("Current timer state: active=%s, paused=%s", timer.active, timer.paused)
-                session_uuid = timer.uuid
-            else:
-                session_uuid = uuid.uuid4().hex[:16]
-        else:
+        if not doc.exists:
             _LOGGER.warning("Sleep document does not exist for child %s", child_uid)
+            return
+
+        sleep_data = FirebaseSleepDocumentData.model_validate(doc.to_dict() or {})
+        timer = sleep_data.timer
+        if timer:
+            _LOGGER.info("Current timer state: active=%s, paused=%s", timer.active, timer.paused)
+            session_uuid = timer.uuid
+        else:
             session_uuid = uuid.uuid4().hex[:16]
 
         # Set timer to inactive (don't delete it - app expects it to remain)
