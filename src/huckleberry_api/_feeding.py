@@ -315,6 +315,10 @@ class FeedingMixin(HuckleberryBase):
             child_uid: Child unique identifier.
             start_time: Optional session start override for the saved interval.
             end_time: Optional end of the current nursing segment. Defaults to now.
+
+        Raises:
+            google.api_core.exceptions.FailedPrecondition: The feed document changed
+                after it was read. Refresh and verify the intended session before retrying.
         """
         _LOGGER.info("Completing nursing for child %s", child_uid)
 
@@ -418,9 +422,6 @@ class FeedingMixin(HuckleberryBase):
             end_offset=await self._get_timezone_offset_minutes(),
         )
 
-        await feed_intervals_ref.set(to_firebase_dict(breast_interval))
-        _LOGGER.info("Created nursing interval entry: %s", interval_id)
-
         last_nursing_data = FirebaseLastNursingData(
             mode="breast",
             start=feed_start_time,
@@ -435,8 +436,10 @@ class FeedingMixin(HuckleberryBase):
             lastSide=last_side_value,
         )
 
-        # Update to inactive and save to lastNursing
-        await feed_ref.update(
+        batch = client.batch()
+        batch.create(feed_intervals_ref, to_firebase_dict(breast_interval))
+        batch.update(
+            feed_ref,
             {
                 "timer.active": False,
                 "timer.paused": True,
@@ -450,9 +453,12 @@ class FeedingMixin(HuckleberryBase):
                 "prefs.lastSide": to_firebase_dict(last_side_data),
                 "prefs.timestamp": {"seconds": now_time},
                 "prefs.local_timestamp": now_time,
-            }
+            },
+            client.write_option(last_update_time=doc.update_time),
         )
+        await batch.commit(retry=None)
 
+        _LOGGER.info("Created nursing interval entry: %s", interval_id)
         _LOGGER.info(
             "Nursing completed (total duration %ss, L:%ss R:%ss)", total_duration, left_duration, right_duration
         )
