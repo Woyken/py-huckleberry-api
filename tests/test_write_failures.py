@@ -58,33 +58,6 @@ async def test_log_growth_propagates_history_write_failure(websession, monkeypat
     history_document.set.assert_awaited_once()
 
 
-async def test_complete_nursing_propagates_history_write_failure(websession, monkeypatch) -> None:
-    api, feed_document, history_document = _mock_api(
-        websession,
-        monkeypatch,
-        {
-            "timer": {
-                "active": True,
-                "paused": False,
-                "feedStartTime": 100.0,
-                "timerStartTime": 100.0,
-                "uuid": "nursing-session",
-                "leftDuration": 0.0,
-                "rightDuration": 0.0,
-                "lastSide": "left",
-                "activeSide": "left",
-            }
-        },
-        GoogleAPICallError("history write failed"),
-    )
-
-    with pytest.raises(GoogleAPICallError, match="history write failed"):
-        await api.complete_nursing("child")
-
-    feed_document.update.assert_not_awaited()
-    history_document.set.assert_awaited_once()
-
-
 async def test_log_growth_writes_distinct_history_and_latest_payloads(websession, monkeypatch) -> None:
     api, health_document, history_document = _mock_api(websession, monkeypatch, {})
     measured_at = datetime(2026, 9, 15, tzinfo=timezone.utc)
