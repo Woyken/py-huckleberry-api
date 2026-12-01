@@ -174,7 +174,7 @@ async def main() -> None:
 - `await start_nursing(child_uid, side, start_time=None)` - Start breastfeeding session; on an active session, shifts its start
 - `await pause_nursing(child_uid)` - Pause active session
 - `await resume_nursing(child_uid, side)` - Resume paused session
-- `await switch_nursing_side(child_uid)` - Switch left/right
+- `await switch_nursing_side(child_uid, side=None)` - Toggle left/right or select `"left"` or `"right"`. Selecting the running side leaves the timer unchanged. Switching a paused timer resumes it.
 - `await cancel_nursing(child_uid)` - Cancel without saving
 - `await complete_nursing(child_uid, start_time=None, end_time=None)` - Complete and save to history with optional interval overrides
 - `await log_nursing(child_uid, start_time=..., end_time=..., side="left", notes=None)` - Log a completed breastfeeding interval with explicit timestamps
