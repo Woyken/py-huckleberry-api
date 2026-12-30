@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- towncrier release notes start -->
 
+## [0.5.3] - 2026-12-30
+
+### Bugfixes
+
+- Accept legacy string `lastInsightRequest` values written by older Huckleberry app versions, so child documents saved by those builds still load.
+- Expose the app-written IANA `tz` on interval and health rows instead of silently ignoring it; the value now survives `to_firebase_dict`.
+
+### Misc
+
+- Add a redacted corpus of app-captured Firestore payloads with tests that validate them against the strict models.
+
+
 ## [0.5.2] - 2026-11-17
 
 ### Bugfixes
