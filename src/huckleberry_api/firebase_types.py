@@ -187,6 +187,10 @@ class FirebaseChildDocument(StrictModel):
     # analytics: Any | None = None
     pre: Number | None = None
     singleIntervalCount: Number | None = None
+    # Legacy app builds wrote this with Date.now().toString(). Verified in
+    # 0.9.178 (2022-11-03) and 0.9.188 (2023-03-09); 0.9.212 (2023-12-01) and
+    # later write a number. The stale string survives until a later successful
+    # insight request overwrites it, so normalize numeric strings on read.
     lastInsightRequest: Number | None = None
     categories: dict[str, bool] | None = None
     # celebrations: Any | None = None
@@ -196,6 +200,14 @@ class FirebaseChildDocument(StrictModel):
     questionnaireProgress: Number | None = None
     lastQuestionnaireAppVersion: str | None = None
     lastQuestionnaireCompleteTime: Number | None = None
+
+    @field_validator("lastInsightRequest", mode="before")
+    @classmethod
+    def _normalize_legacy_last_insight_request(cls, value: object) -> object:
+        """Normalize legacy numeric string timestamps written by older app builds."""
+        if isinstance(value, str) and value.isdecimal():
+            return int(value)
+        return value
 
 
 # ---------------------------------------------------------------------------
