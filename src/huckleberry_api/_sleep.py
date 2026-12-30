@@ -254,6 +254,10 @@ class SleepMixin(HuckleberryBase):
             end_time: Optional end override for the saved interval. Defaults to the
                 paused timer end when paused, otherwise now.
             details: Optional details override. Defaults to the timer details.
+
+        Raises:
+            google.api_core.exceptions.FailedPrecondition: The sleep document changed
+                after it was read. Refresh and verify the intended session before retrying.
         """
         _LOGGER.info("Completing sleep for child %s", child_uid)
 
@@ -274,6 +278,7 @@ class SleepMixin(HuckleberryBase):
             _LOGGER.info("Sleep already completed for %s, ignoring duplicate request", child_uid)
             return
 
+        option = client.write_option(last_update_time=sleep_doc.update_time)
         timer_start_ms = timer.timerStartTime
         if start_time is not None:
             timer_start_ms = start_time.timestamp() * 1000
@@ -285,7 +290,7 @@ class SleepMixin(HuckleberryBase):
                 _LOGGER.warning("timerStartTime missing; falling back to timestamp.seconds for %s", child_uid)
             else:
                 _LOGGER.warning("Missing timerStartTime; cannot compute duration for %s", child_uid)
-                await sleep_ref.update({"timer": firestore.DELETE_FIELD})
+                await sleep_ref.update({"timer": firestore.DELETE_FIELD}, option=option, retry=None)
                 return
 
         now_ms = now * 1000
@@ -316,8 +321,6 @@ class SleepMixin(HuckleberryBase):
             details=details if details is not None else timer.details,
             lastUpdated=time.time(),
         )
-        await intervals_ref.document(interval_id).set(to_firebase_dict(sleep_interval))
-
         # Set timer to inactive (match stop_sleep behavior)
         current_time = time.time()
         session_uuid = timer.uuid
@@ -328,7 +331,10 @@ class SleepMixin(HuckleberryBase):
             offset=await self._get_timezone_offset_minutes(),
         )
 
-        await sleep_ref.update(
+        batch = client.batch()
+        batch.create(intervals_ref.document(interval_id), to_firebase_dict(sleep_interval))
+        batch.update(
+            sleep_ref,
             {
                 "timer": {
                     "active": False,
@@ -341,8 +347,10 @@ class SleepMixin(HuckleberryBase):
                 "prefs.lastSleep": to_firebase_dict(last_sleep_data),
                 "prefs.timestamp": {"seconds": current_time},
                 "prefs.local_timestamp": current_time,
-            }
+            },
+            option,
         )
+        await batch.commit(retry=None)
 
         _LOGGER.info("Sleep completed for child %s (duration %ss)", child_uid, duration_sec)
 
