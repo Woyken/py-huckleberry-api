@@ -390,6 +390,27 @@ def test_child_sweetspot_times_accepts_null_slots() -> None:
     assert model.sweetspot.sweetSpotTimes["2"] is None
 
 
+def test_child_document_accepts_legacy_string_last_insight_request() -> None:
+    """Old app builds stored `lastInsightRequest` as a numeric string.
+
+    Huckleberry 0.9.178 and 0.9.188 wrote `Date.now().toString()`; 0.9.212 and
+    later write a number. Old values stay in Firestore until a later insight
+    request overwrites them, so child documents must accept both forms.
+    """
+    legacy = FirebaseChildDocument.model_validate({"lastInsightRequest": "1685193206642"})
+    numeric = FirebaseChildDocument.model_validate({"lastInsightRequest": 1685193206642})
+
+    assert legacy.lastInsightRequest == 1685193206642
+    assert to_firebase_dict(legacy)["lastInsightRequest"] == 1685193206642
+    assert numeric.lastInsightRequest == 1685193206642
+
+
+def test_child_document_rejects_non_numeric_string_last_insight_request() -> None:
+    """Only legacy decimal strings are normalized; other strings stay invalid."""
+    with pytest.raises(ValueError):
+        FirebaseChildDocument.model_validate({"lastInsightRequest": "not-a-timestamp"})
+
+
 def test_pump_interval_model() -> None:
     """Test pump interval data model with leftright mode."""
     model = FirebasePumpIntervalData.model_validate(
