@@ -174,6 +174,11 @@ class TestSleepExplicitTimes:
 
         assert store.writes == []
 
+    async def test_cancel_without_sleep_document_does_not_write(self, api: HuckleberryAPI, store: _Store) -> None:
+        await api.cancel_sleep(CHILD)
+
+        assert store.writes == []
+
     async def test_complete_with_start_and_end_overrides(self, api: HuckleberryAPI, store: _Store) -> None:
         store.documents[f"sleep/{CHILD}"] = {
             "timer": {"active": True, "paused": False, "timerStartTime": (NOW - 900) * 1000, "uuid": "keepme"}
