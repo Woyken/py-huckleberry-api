@@ -210,8 +210,22 @@ class FeedingMixin(HuckleberryBase):
 
         _LOGGER.info("Nursing resumed on %s", side)
 
-    async def switch_nursing_side(self, child_uid: str) -> None:
-        """Switch nursing side (left <-> right)."""
+    async def switch_nursing_side(self, child_uid: str, *, side: FeedSide | None = None) -> None:
+        """Switch to the opposite side or select a specific side.
+
+        Args:
+            child_uid: Child unique identifier.
+            side: Target side ("left" or "right"). Omit to toggle. Selecting the
+                running side does nothing. A paused session resumes on the target side.
+
+        Raises:
+            ValueError: The target is neither left nor right.
+            google.api_core.exceptions.FailedPrecondition: The feed document changed
+                after it was read. Refresh and verify the intended session before retrying.
+        """
+        if side is not None and side not in ("left", "right"):
+            raise ValueError("side must be 'left' or 'right'")
+
         _LOGGER.info("Switching nursing side for child %s", child_uid)
 
         client = await self._get_firestore_client()
@@ -232,15 +246,16 @@ class FeedingMixin(HuckleberryBase):
             _LOGGER.info("Nursing is not active for %s, ignoring switch request", child_uid)
             return
         current_side = timer.activeSide or timer.lastSide or "left"
-        new_side = "right" if current_side == "left" else "left"
-        is_paused = timer.paused
+        if side == current_side and not timer.paused:
+            return
+        new_side = side if side is not None else ("right" if current_side == "left" else "left")
 
         now = time.time()
         left_duration = timer.leftDuration or 0.0
         right_duration = timer.rightDuration or 0.0
 
         # Only accumulate duration if NOT paused
-        if not is_paused:
+        if not timer.paused:
             # Calculate duration since timer started and accumulate to current side
             timer_start = timer.timerStartTime or now
             elapsed = now - timer_start
@@ -261,7 +276,7 @@ class FeedingMixin(HuckleberryBase):
             "timer.rightDuration": right_duration,
         }
 
-        await feed_ref.update(update_data)
+        await feed_ref.update(update_data, option=client.write_option(last_update_time=doc.update_time), retry=None)
 
         _LOGGER.info("Switched from %s to %s (L:%ss R:%ss)", current_side, new_side, left_duration, right_duration)
 
