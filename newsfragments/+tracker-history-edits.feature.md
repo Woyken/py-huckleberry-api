@@ -1,0 +1,1 @@
+Add exact update and delete support for completed sleep, feed, diaper, health, pump, and activity events. Event references cover regular and `multi` storage, updates validate field names, modes, types, and non-negative values, and tracker `prefs.last*` summaries are repaired after edits.

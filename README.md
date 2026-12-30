@@ -18,6 +18,7 @@ This is a reverse-engineered API client that connects directly to Huckleberry's 
 - 🧷 **Diaper Changes**: Log pee, poo, both, or dry checks with color/consistency
 - 📏 **Growth Measurements**: Record weight, height, and head circumference
 - 💊 **Medicine Tracking**: Manage medicine types and record doses
+- ✏️ **History Editing**: Update or delete completed sleep, feed, diaper, health, pump, and activity events
 - 🔄 **Real-time Updates**: Firebase snapshot listeners for instant synchronization
 - 👶 **Child Management**: Support for multiple children profiles
 
@@ -229,6 +230,20 @@ async def main() -> None:
   - `medicine_type`: A type returned by `list_medicine_types()` or `create_medicine_type()`
   - `amount`: Optional; the app-compatible blank value is stored as `0.0`
   - `units`: `"ml"`, `"oz"`, `"tsp"`, or `"drops"`
+
+### History Editing
+
+History rows are addressed by `EventReference`, which carries the collection, child UID,
+document ID, optional `multi` entry key, start time, and payload.
+
+- `await list_event_refs(child_uid, start_time, end_time, collection=None)` - List event references for `feed`, `diaper`, `health`, `sleep`, `pump`, or `activities` (or all feed/diaper events when omitted)
+- `await get_event_ref(child_uid, collection, document_id, entry_key=None)` - Resolve one exact event
+- `await update_event(event_ref, updates)` - Patch a completed event after validating the field names, types, mode, and non-negative values
+- `await delete_event(event_ref)` - Delete a completed event and repair the affected `prefs.last*` summaries
+
+Updates preserve unrelated and existing app-only fields. `feed` covers bottle, nursing and
+solids; `health` covers growth, medication and temperature; `activities` covers all activity
+modes. Both regular documents and nested `multi: true` entries are supported.
 
 ### Real-time Listeners
 - `await setup_sleep_listener(child_uid, callback)` - Listen to sleep updates
