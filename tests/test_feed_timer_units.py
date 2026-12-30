@@ -12,36 +12,36 @@ def _mock_nursing_api(
     websession,
     monkeypatch,
     timer: dict[str, object],
-) -> tuple[HuckleberryAPI, MagicMock, MagicMock]:
+) -> tuple[HuckleberryAPI, MagicMock]:
     """Build an API whose feed document contains the supplied timer state."""
     snapshot = MagicMock()
     snapshot.exists = True
     snapshot.to_dict.return_value = {"timer": timer}
 
     interval_document = MagicMock()
-    interval_document.set = AsyncMock()
     intervals = MagicMock()
     intervals.document.return_value = interval_document
 
     feed_document = MagicMock()
     feed_document.get = AsyncMock(return_value=snapshot)
     feed_document.collection.return_value = intervals
-    feed_document.update = AsyncMock()
 
     client = MagicMock()
     client.collection.return_value.document.return_value = feed_document
+    batch = client.batch.return_value
+    batch.commit = AsyncMock()
 
     api = HuckleberryAPI(email="test", password="test", timezone="UTC", websession=websession)
     monkeypatch.setattr(api, "_get_firestore_client", AsyncMock(return_value=client))
     monkeypatch.setattr(api, "_get_timezone_offset_minutes", AsyncMock(return_value=0))
-    return api, feed_document, interval_document
+    return api, batch
 
 
 async def test_complete_nursing_normalizes_millisecond_feed_start_time(websession, monkeypatch) -> None:
     """Completing an app-started session must write a seconds-based history row."""
     now = time.time()
     feed_start_seconds = now - 600
-    api, feed_document, interval_document = _mock_nursing_api(
+    api, batch = _mock_nursing_api(
         websession,
         monkeypatch,
         {
@@ -59,10 +59,10 @@ async def test_complete_nursing_normalizes_millisecond_feed_start_time(websessio
 
     await api.complete_nursing("child")
 
-    interval_payload = interval_document.set.await_args.args[0]
+    interval_payload = batch.create.call_args.args[1]
     assert interval_payload["start"] == pytest.approx(feed_start_seconds, rel=0, abs=1e-3)
 
-    update_payload = feed_document.update.await_args.args[0]
+    update_payload = batch.update.call_args.args[1]
     assert update_payload["prefs.lastNursing"]["start"] == pytest.approx(feed_start_seconds, rel=0, abs=1e-3)
     assert update_payload["prefs.lastSide"]["start"] == pytest.approx(feed_start_seconds, rel=0, abs=1e-3)
 
@@ -71,7 +71,7 @@ async def test_complete_nursing_keeps_second_feed_start_time(websession, monkeyp
     """Normal seconds-based sessions are unchanged."""
     now = time.time()
     feed_start_seconds = now - 600
-    api, feed_document, interval_document = _mock_nursing_api(
+    api, batch = _mock_nursing_api(
         websession,
         monkeypatch,
         {
@@ -89,8 +89,8 @@ async def test_complete_nursing_keeps_second_feed_start_time(websession, monkeyp
 
     await api.complete_nursing("child")
 
-    interval_payload = interval_document.set.await_args.args[0]
+    interval_payload = batch.create.call_args.args[1]
     assert interval_payload["start"] == pytest.approx(feed_start_seconds, rel=0, abs=1e-3)
 
-    update_payload = feed_document.update.await_args.args[0]
+    update_payload = batch.update.call_args.args[1]
     assert update_payload["prefs.lastNursing"]["start"] == pytest.approx(feed_start_seconds, rel=0, abs=1e-3)

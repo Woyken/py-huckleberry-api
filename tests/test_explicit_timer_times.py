@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from datetime import datetime
 from datetime import timezone as dt_timezone
@@ -10,6 +11,9 @@ from typing import Any
 import aiohttp
 import pytest
 import pytest_asyncio
+from google.api_core.exceptions import AlreadyExists, FailedPrecondition, NotFound, PermissionDenied, ServiceUnavailable
+from google.cloud.firestore import AsyncClient, DELETE_FIELD
+from google.cloud.firestore_v1._helpers import WriteOption
 
 from huckleberry_api import HuckleberryAPI
 
@@ -22,8 +26,9 @@ def _event(seconds_ago: float) -> datetime:
 
 
 class _Snapshot:
-    def __init__(self, data: dict[str, Any] | None) -> None:
-        self._data = data
+    def __init__(self, data: dict[str, Any] | None, update_time: datetime) -> None:
+        self._data = copy.deepcopy(data)
+        self.update_time = update_time
 
     @property
     def exists(self) -> bool:
@@ -42,7 +47,10 @@ def _set_path(target: dict[str, Any], dotted: str, value: Any) -> None:
             child = {}
             node[part] = child
         node = child
-    node[parts[-1]] = copy.deepcopy(value)
+    if value is DELETE_FIELD:
+        node.pop(parts[-1], None)
+    else:
+        node[parts[-1]] = copy.deepcopy(value)
 
 
 def _merge(target: dict[str, Any], data: dict[str, Any]) -> None:
@@ -60,18 +68,34 @@ class _Document:
         self._path = path
 
     async def get(self, *args: Any, **kwargs: Any) -> _Snapshot:
-        return _Snapshot(self._store.documents.get(self._path))
+        return _Snapshot(self._store.documents.get(self._path), self._store.update_time(self._path))
 
     async def set(self, data: dict[str, Any], merge: bool = False) -> None:
-        self._store.writes.append(("set", self._path, data))
+        self._set(data, merge)
+
+    def _set(self, data: dict[str, Any], merge: bool = False) -> None:
+        self._store.record_write("set", self._path, data)
         if merge:
             _merge(self._store.documents.setdefault(self._path, {}), data)
         else:
             self._store.documents[self._path] = copy.deepcopy(data)
 
-    async def update(self, data: dict[str, Any]) -> None:
-        self._store.writes.append(("update", self._path, data))
-        target = self._store.documents.setdefault(self._path, {})
+    async def update(self, data: dict[str, Any], option: WriteOption | None = None, *, retry: object = None) -> None:
+        self._check_update(option)
+        self._update(data)
+
+    def _check_update(self, option: WriteOption | None) -> None:
+        exists = self._path in self._store.documents
+        if option is not None and (
+            not exists or option != self._store.write_option(last_update_time=self._store.update_time(self._path))
+        ):
+            raise FailedPrecondition("document revision changed")
+        if not exists:
+            raise NotFound("document does not exist")
+
+    def _update(self, data: dict[str, Any]) -> None:
+        self._store.record_write("update", self._path, data)
+        target = self._store.documents[self._path]
         for dotted, value in data.items():
             _set_path(target, dotted, value)
 
@@ -88,10 +112,49 @@ class _Collection:
         return _Document(self._store, f"{self._path}/{document_id}")
 
 
+class _Batch:
+    def __init__(self, store: _Store) -> None:
+        self.store = store
+        self.creates: list[tuple[_Document, dict[str, Any]]] = []
+        self.updates: list[tuple[_Document, dict[str, Any], WriteOption | None]] = []
+
+    def create(self, reference: _Document, data: dict[str, Any]) -> None:
+        self.creates.append((reference, data))
+
+    def update(self, reference: _Document, data: dict[str, Any], option: WriteOption | None = None) -> None:
+        self.updates.append((reference, data, option))
+
+    async def commit(self, *, retry: object = False) -> None:
+        assert retry is None
+        # Check every precondition before applying any write, with no suspension.
+        for reference, _ in self.creates:
+            if reference._path in self.store.documents:
+                raise AlreadyExists("history document already exists")
+        for reference, _, option in self.updates:
+            reference._check_update(option)
+        for reference, data in self.creates:
+            reference._set(data)
+        for reference, data, _ in self.updates:
+            reference._update(data)
+
+
 class _Store:
+    write_option = staticmethod(AsyncClient.write_option)
+
     def __init__(self, documents: dict[str, dict[str, Any]] | None = None) -> None:
         self.documents = copy.deepcopy(documents or {})
         self.writes: list[tuple[str, str, dict[str, Any]]] = []
+        self._versions: dict[str, int] = {}
+
+    def update_time(self, path: str) -> datetime:
+        return datetime.fromtimestamp(NOW + self._versions.get(path, 0), tz=dt_timezone.utc)
+
+    def record_write(self, method: str, path: str, data: dict[str, Any]) -> None:
+        self.writes.append((method, path, data))
+        self._versions[path] = len(self.writes)
+
+    def batch(self) -> _Batch:
+        return _Batch(self)
 
     def collection(self, name: str) -> _Collection:
         return _Collection(self, name)
@@ -354,6 +417,109 @@ class TestNursingExplicitTimes:
         assert interval["start"] == pytest.approx(NOW - 900)
         # 120s accumulated + 300s from the current segment.
         assert interval["leftDuration"] == pytest.approx(420.0)
+
+    async def test_complete_once_and_keep_payload(self, api: HuckleberryAPI, store: _Store) -> None:
+        await api.start_nursing(CHILD, side="left", start_time=_event(120))
+        path = f"feed/{CHILD}"
+        await api.complete_nursing(CHILD)
+        await api.complete_nursing(CHILD)
+
+        [(_, interval_path, history)] = store.writes_under(f"{path}/intervals")
+        timestamp, token = interval_path.rsplit("/", 1)[1].split("-")
+        assert timestamp == str(int(NOW * 1000))
+        assert len(token) == 20
+        root = store.documents[path]
+        timer = root["timer"]
+        summary = root["prefs"]["lastNursing"]
+        assert timer["active"] is False
+        assert history["start"] == summary["start"] == NOW - 120
+        assert summary["duration"] == 120
+        assert history["leftDuration"] == 120
+        assert history["rightDuration"] == 0
+        assert timer["paused"] is True
+        assert "activeSide" not in timer
+        assert "leftDuration" not in timer
+        assert summary["leftDuration"] == 120
+        assert root["prefs"]["lastSide"]["lastSide"] == "left"
+
+    async def test_concurrent_completions_create_one_interval(
+        self, api: HuckleberryAPI, store: _Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await api.start_nursing(CHILD, side="left", start_time=_event(120))
+        other_client = copy.copy(api)
+        barrier = asyncio.Barrier(2)
+        commit = _Batch.commit
+
+        async def commit_together(batch: _Batch, *, retry: object = False) -> None:
+            await barrier.wait()
+            await commit(batch, retry=retry)
+
+        monkeypatch.setattr(_Batch, "commit", commit_together)
+        async with asyncio.timeout(5):
+            results = await asyncio.gather(
+                api.complete_nursing(CHILD), other_client.complete_nursing(CHILD), return_exceptions=True
+            )
+
+        assert results.count(None) == 1
+        assert sum(isinstance(result, FailedPrecondition) for result in results) == 1
+        assert len(store.writes_under(f"feed/{CHILD}/intervals")) == 1
+        assert not store.documents[f"feed/{CHILD}"]["timer"]["active"]
+
+    async def test_completion_rejects_intervening_timer_edit(
+        self, api: HuckleberryAPI, store: _Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await api.start_nursing(CHILD, side="left", start_time=_event(120))
+        reference = store.collection("feed").document(CHILD)
+        commit = _Batch.commit
+
+        async def commit_after_edit(batch: _Batch, *, retry: object = False) -> None:
+            await reference.update({"timer.paused": True, "timer.lastSide": "right"})
+            await commit(batch, retry=retry)
+
+        monkeypatch.setattr(_Batch, "commit", commit_after_edit)
+        with pytest.raises(FailedPrecondition, match="document revision changed"):
+            await api.complete_nursing(CHILD)
+
+        assert not store.writes_under(f"feed/{CHILD}/intervals")
+        assert store.documents[f"feed/{CHILD}"]["timer"]["active"]
+        assert store.documents[f"feed/{CHILD}"]["timer"]["paused"]
+
+    async def test_rejected_completion_batch_leaves_timer_and_history_unchanged(
+        self, api: HuckleberryAPI, store: _Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await api.start_nursing(CHILD, side="left", start_time=_event(120))
+        before = copy.deepcopy(store.documents)
+
+        async def reject(batch: _Batch, *, retry: object = False) -> None:
+            assert retry is None
+            assert len(batch.creates) == len(batch.updates) == 1
+            raise PermissionDenied("commit rejected")
+
+        monkeypatch.setattr(_Batch, "commit", reject)
+        with pytest.raises(PermissionDenied, match="commit rejected"):
+            await api.complete_nursing(CHILD)
+
+        assert store.documents == before
+
+    async def test_completion_with_lost_ack_does_not_replay(
+        self, api: HuckleberryAPI, store: _Store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await api.start_nursing(CHILD, side="left", start_time=_event(120))
+        commit = _Batch.commit
+
+        async def lose_ack(batch: _Batch, *, retry: object = False) -> None:
+            await commit(batch, retry=retry)
+            raise ServiceUnavailable("acknowledgement lost")
+
+        monkeypatch.setattr(_Batch, "commit", lose_ack)
+        with pytest.raises(ServiceUnavailable, match="acknowledgement lost"):
+            await api.complete_nursing(CHILD)
+
+        assert len(store.writes_under(f"feed/{CHILD}/intervals")) == 1
+        assert not store.documents[f"feed/{CHILD}"]["timer"]["active"]
+        # Read the now-inactive timer on a later call. No second commit is attempted.
+        await api.complete_nursing(CHILD)
+        assert len(store.writes_under(f"feed/{CHILD}/intervals")) == 1
 
 
 class TestPumpExplicitTimes:
